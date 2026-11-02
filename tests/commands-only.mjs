@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import bot from '../src/control-ban-router.js';
 import { calendar2026 } from '../src/data/calendar-all.js';
+// Calendar fixtures cover October; keep command checks independent of today's date.
+const RealDate = Date;
+const fixtureNow = RealDate.parse('2026-10-05T12:00:00Z');
+globalThis.Date = class extends RealDate {
+ constructor(...args) { super(...(args.length ? args : [fixtureNow])); }
+ static now() { return fixtureNow; }
+};
 let calls = 0;
 globalThis.fetch = async () => { calls++; throw new Error('Unexpected outbound call'); };
 const env = {BOT_TOKEN:'test',MOD_STATE:new Proxy({}, {get(){throw new Error('Moderation KV must not be used');}})};
@@ -27,4 +34,5 @@ assert.equal(calls,0);
 assert.ok(calendar2026['2026-10-05'].title.includes('Фока'));
 assert.equal(Object.keys(calendar2026).filter(k=>k.startsWith('2026-10')).length,31);
 console.log('PASS: automatic moderation inert; commands, suffixes, forum topics, icon pages and October calendar. No outbound or moderation KV calls.');
+
 

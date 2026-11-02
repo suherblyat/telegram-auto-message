@@ -13,7 +13,17 @@ range; other forum topics use the topic history API.
 
 Message text is processed in memory, in chronological 14,000-character chunks.
 All chunks contribute to a hierarchical summary. There is no 500-message or
-seven-day cutoff. A 15-minute execution timeout and Telegram/API failures abort
+seven-day cutoff. Notes and merges preserve every substantive discussion subject,
+including short but important exchanges. The final response gives each subject
+its own numbered item and scales with the conversation instead of selecting one
+main dispute or forcing 3–5 bullets / 220 words. The final inference budget is
+4,000 tokens (up to 16,000 response characters); long responses are delivered in
+multiple Telegram messages without discarding their ending. Intermediate notes
+remain bounded and may still lose detail; model output is not a completeness
+guarantee. This concerns discussion subjects within the selected conversation;
+the forum-thread retrieval boundary above is unchanged.
+
+A 15-minute execution timeout and Telegram/API failures abort
 the request with an explicit error, without presenting a partial summary as
 complete. Voice, image and other media content is not transcribed or analyzed;
 only captions and text are available. Replies retain author and message context.
@@ -46,3 +56,4 @@ test_summary_range.py`. The Python suite covers 801 messages spanning more than
 seven days, both range endpoints, cross-topic rejection, General topic handling,
 chunk preservation, and all messages reaching inference. The Docker build runs
 these tests against the installed Telethon version.
+
