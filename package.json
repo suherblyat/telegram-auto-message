@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "test": "node tests/commands-only.mjs && node tests/moderation-unban.mjs && node tests/owner-timer.mjs && node tests/summarize.mjs && node tests/summary-bridge.mjs"
+    "test": "node tests/commands-only.mjs && node tests/moderation-unban.mjs && node tests/owner-timer.mjs && node tests/summarize.mjs && node tests/summary-bridge.mjs && node tests/archive-bridge.mjs"
   },
   "devDependencies": {
     "wrangler": "^4.0.0"
