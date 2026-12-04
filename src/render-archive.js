@@ -16,12 +16,11 @@ export async function handleRenderArchive(message,env) {
   if (!match || (match[1] && match[1].toLowerCase()!==(env.BOT_USERNAME||'ced_podestnik_bot').toLowerCase())) return null;
   if (Number(message.chat?.id)!==CHAT) return new Response('OK');
   if (message.sender_chat || !env.OWNER_USER_ID || String(message.from?.id)!==String(env.OWNER_USER_ID).trim()) return new Response('OK');
-  if (!env.ARCHIVE_JOBS || !env.ARCHIVE_RENDER_URL || !env.ARCHIVE_SHARED_SECRET || env.ARCHIVE_SHARED_SECRET.length<32) {
-    return reply(message,'Архива: Render сервис још није конфигурисан.');
-  }
   const args=(match[2]||'').trim().match(/^([123])(?:\s+(preview|start|status|stop))?(?:\s+(\d+)\s+(\d+))?$/i);
   if (!args || (args[3] && (args[2]||'preview').toLowerCase()!=='preview')) return reply(message,'Архива: /arhiva 1, затим /arhiva 1 start. Стање: /arhiva 1 status.');
   const route=Number(args[1]), action=(args[2]||'preview').toLowerCase();
+  if (!env.ARCHIVE_JOBS) return reply(message,'Архива: недостаје ARCHIVE_JOBS binding.');
+  if (!['stop','status'].includes(action) && (!env.ARCHIVE_RENDER_URL || !env.ARCHIVE_SHARED_SECRET || env.ARCHIVE_SHARED_SECRET.length<32)) return reply(message,'Архива: Render сервис још није конфигурисан.');
   if (Number(message.message_thread_id)!==ROUTES[route][0]) return reply(message,'Архива: команду пошаљи у изворној теми '+ROUTES[route][0]+'.');
   if (!Number.isSafeInteger(message.message_id)||message.message_id<=ROUTES[route][0]) return new Response('OK');
   const stub=env.ARCHIVE_JOBS.get(env.ARCHIVE_JOBS.idFromName(String(CHAT)));
