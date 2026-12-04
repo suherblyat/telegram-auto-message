@@ -19,8 +19,8 @@ export async function handleRenderArchive(message,env) {
   if (!env.ARCHIVE_JOBS || !env.ARCHIVE_RENDER_URL || !env.ARCHIVE_SHARED_SECRET || env.ARCHIVE_SHARED_SECRET.length<32) {
     return reply(message,'Архива: Render сервис још није конфигурисан.');
   }
-  const args=(match[2]||'').trim().match(/^([123])(?:\s+(preview|start|status))?(?:\s+(\d+)\s+(\d+))?$/i);
-  if (!args || (args[3] && (args[2]||'preview').toLowerCase()!=='preview')) return reply(message,'Архива: /arhiva 1, затим /arhiva 1 start. Стање: /arhiva 1 status.');
+  const args=(match[2]||'').trim().match(/^([123])(?:\s+(preview|start|status|queue))?(?:\s+(\d+)\s+(\d+))?$/i);
+  if (!args || (args[3] && (args[2]||'preview').toLowerCase()!=='preview')) return reply(message,'Архива: /arhiva 1, затим /arhiva 1 start. Ред: /arhiva 2 queue. Стање: /arhiva 1 status.');
   const route=Number(args[1]), action=(args[2]||'preview').toLowerCase();
   if (Number(message.message_thread_id)!==ROUTES[route][0]) return reply(message,'Архива: команду пошаљи у изворној теми '+ROUTES[route][0]+'.');
   if (!Number.isSafeInteger(message.message_id)||message.message_id<=ROUTES[route][0]) return new Response('OK');
@@ -35,13 +35,27 @@ export class ArchiveJobs {
   async fetch(request){
     if(request.method!=='POST')return new Response('Not allowed',{status:405});
     const {route,action,commandId}=await request.json();
-    if(!ROUTES[route]||!['preview','start','status'].includes(action)||!Number.isSafeInteger(commandId))return Response.json({text:'Архива: неисправан захтев.'},{status:400});
+    if(!ROUTES[route]||!['preview','start','status','queue'].includes(action)||!Number.isSafeInteger(commandId))return Response.json({text:'Архива: неисправан захтев.'},{status:400});
     const text=await this.state.storage.transaction(async tx=>{
       const old=await tx.get('job');
-      if(action==='status')return statusText(old);
+      const queue=await tx.get('queue')||[];
+      const queueText=queue.length?' Ред: '+queue.map(q=>q.route+' ('+({pending:'чека проверу',ready:'спремна',failed:'грешка'}[q.status]||q.status)+')').join(', ')+'.':'';
+      if(action==='status')return statusText(old)+queueText;
+      if(action==='queue'){
+        if(!old||!['verify','running','sending','complete'].includes(old.status))return 'Архива: прво покрени текућу архиву.';
+        if(old.route===route||queue.some(q=>q.route===route))return 'Архива: већ је активна, завршена или у реду.';
+        if(commandId<=(await tx.get('verifiedId')||0)||queue.some(q=>q.commandId===commandId))return 'Архива: команда је већ обрађена.';
+        if(queue.some(q=>q.status==='failed'))return 'Архива: ред је заустављен због грешке.';
+        queue.push({route,commandId,status:'pending',tries:0,sent:0});
+        await tx.put('queue',queue);
+        if(old.status==='complete')await tx.setAlarm(Date.now()+PAUSE);
+        return 'Архива: '+route+' додата у ред; аутоматски креће након претходне, ако провера успе.';
+      }
       if(old&&old.commandId===commandId)return statusText(old);
       if(commandId<=(await tx.get('verifiedId')||0))return 'Архива: ова команда је већ обрађена.';
-      if(old&&ACTIVE.has(old.status))return statusText(old);
+      if(old&&ACTIVE.has(old.status))return statusText(old)+queueText;
+      if(old?.status==='complete'&&queue.length&&!queue.some(q=>q.status==='failed'))return statusText(old)+queueText;
+      if(action==='preview'&&queue.length)await tx.delete('queue');
       if(action==='start'){
         if(!old||old.route!==route||old.status!=='ready'||Date.now()-old.readyAt>900000||commandId<=old.commandId)return 'Архива: прво покрени /arhiva '+route+' и сачекај преглед.';
         old.status='verify';old.commandId=commandId;old.tries=0;
@@ -67,9 +81,52 @@ export class ArchiveJobs {
     });
   }
   async fail(j,note){j.status='failed';j.note=note;delete j.packets;await this.save(j,null);await this.notify(j);}
+  async prepareQueue(){
+    const queue=await this.state.storage.get('queue')||[];
+    if(queue.some(q=>q.status==='failed'))return;
+    const q=queue.find(q=>q.status==='pending');
+    if(!q)return;
+    try{
+      const base=new URL(this.env.ARCHIVE_RENDER_URL);
+      if(base.protocol!=='https:')throw Error('HTTPS required');
+      const res=await fetch(new URL('/archive',base),{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+this.env.ARCHIVE_SHARED_SECRET},body:JSON.stringify({route:q.route,action:'queue',command_id:q.commandId}),signal:AbortSignal.timeout(150000)});
+      if(res.status>=500||res.status===409||res.status===429)throw Error('Reader unavailable');
+      const data=await res.json();
+      const packets=data.packets;
+      const ids=Array.isArray(packets)&&packets.every(p=>Array.isArray(p)&&p.length>0&&p.length<=20)?packets.flat():[];
+      if(!res.ok||data.ok!==true||Number(data.skipped)!==0||!ids.length||ids.length>5000||!ids.every((id,i)=>Number.isSafeInteger(id)&&id>ROUTES[q.route][0]&&id<q.commandId&&(i===0||id>ids[i-1]))){
+        q.status='failed';q.note='Провера реда није успела; архивирање није покренуто. '+(data.error==='Destination is not empty; inspect before archiving'?'Одредиште није празно.':'');
+      }else{
+        q.status='ready';q.packets=packets;q.total=ids.length;q.index=0;
+      }
+    }catch{
+      q.tries++;
+      if(q.tries>=3){q.status='failed';q.note='Провера реда није успела; архивирање није покренуто.';}
+    }
+    await this.state.storage.transaction(async tx=>{
+      const current=await tx.get('queue')||[];
+      const i=current.findIndex(x=>x.commandId===q.commandId);
+      if(i<0)return;
+      current[i]=q;await tx.put('queue',current);
+      if(q.status==='ready')await tx.put('verifiedId',Math.max(q.commandId,(await tx.get('verifiedId'))||0));
+    });
+    if(q.status==='failed')await this.notify(q);
+  }
+  async advanceQueue(){
+    await this.prepareQueue();
+    await this.state.storage.transaction(async tx=>{
+      const queue=await tx.get('queue')||[];
+      if(!queue.length||queue.some(q=>q.status==='failed')){await tx.deleteAlarm();return;}
+      if(queue[0].status!=='ready'){await tx.setAlarm(Date.now()+30000);return;}
+      const next=queue.shift();
+      next.status='running';next.note='';
+      await tx.put('queue',queue);await tx.put('job',next);await tx.setAlarm(Date.now()+1000);
+    });
+  }
   async alarm(){
     const j=await this.state.storage.get('job');
     if(!j)return;
+    if(j.status==='complete')return this.advanceQueue();
     if(j.status==='sending'){
       return this.fail(j,'Исход последњег пакета је неизвестан. Провери одредиште пре наставка. Пакет: '+j.inflight[0]+'–'+j.inflight.at(-1)+'.');
     }
@@ -88,7 +145,7 @@ export class ArchiveJobs {
         if(j.tries>=3)return this.fail(j,'Render читање није успело. Провери конфигурацију, Telegram сесију и логове.');
         await this.save(j,30000);return;
       }
-      await this.state.storage.put('verifiedId',j.commandId);
+      await this.state.storage.transaction(async tx=>{await tx.put('verifiedId',Math.max(j.commandId,(await tx.get('verifiedId'))||0));});
       if(preview){
         const packets=data.packets;
         if(!Array.isArray(packets)||packets.length>5000||!packets.every(p=>Array.isArray(p)&&p.length>0&&p.length<=20))return this.fail(j,'Неисправан списак порука.');
@@ -102,6 +159,7 @@ export class ArchiveJobs {
       j.status='running';j.note='';await this.save(j,1000);return;
     }
     if(j.status!=='running')return;
+    await this.prepareQueue();
     const packet=j.packets?.[j.index];
     if(!packet)return this.fail(j,'Недостаје пакет.');
     j.status='sending';j.inflight=packet;await this.save(j,120000);
@@ -116,7 +174,7 @@ export class ArchiveJobs {
       if(!res.ok||data.ok!==true||data.sent!==packet.length)return this.fail(j,'Пакет '+packet[0]+'–'+packet.at(-1)+': потврђено '+(data.sent??'?')+'/'+packet.length+'. Telegram код '+(data.error_code??'?')+'. Пауза '+(data.retry_after??'?')+' s. Провери одредиште пре наставка.');
     }catch{return this.fail(j,'Исход пакета '+packet[0]+'–'+packet.at(-1)+' је неизвестан; нема аутоматског понављања.');}
     j.sent+=packet.length;j.lastId=packet.at(-1);j.index++;delete j.inflight;j.floodRetries=0;j.note='';
-    if(j.index===j.packets.length){j.status='complete';delete j.packets;await this.save(j,null);await this.notify(j);}
+    if(j.index===j.packets.length){j.status='complete';delete j.packets;await this.state.storage.transaction(async tx=>{await tx.put('job',j);if((await tx.get('queue')||[]).length)await tx.setAlarm(Date.now()+PAUSE);else await tx.deleteAlarm();});await this.notify(j);}
     else{j.status='running';await this.save(j,PAUSE);}
   }
 }
