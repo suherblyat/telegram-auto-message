@@ -16,10 +16,11 @@ CHAT = -1003697946094
 ACCOUNT = 8630511026
 OWNER = 2073293508
 ROUTES = {1: 1178, 2: 1089, 3: 1187}
+DESTINATIONS = {1: 25393, 2: 25395, 3: 25398}
 LOCK = threading.Lock()
 LOG = logging.getLogger("render_archive")
 REQUIRED = ("TELEGRAM_API_ID", "TELEGRAM_API_HASH", "TELEGRAM_SESSION", "ARCHIVE_SHARED_SECRET")
-CMD = re.compile(r"^/arhiva(?:@ced_podestnik_bot)?\s+([123])(?:\s+(preview|start))?(?:\s+(\d+)\s+(\d+))?$", re.I)
+CMD = re.compile(r"^/arhiva(?:@ced_podestnik_bot)?\s+([123])(?:\s+(preview|start|queue))?(?:\s+(\d+)\s+(\d+))?$", re.I)
 
 def topic_id(msg):
     header = getattr(msg, "reply_to", None)
@@ -48,7 +49,7 @@ def pack(rows):
 
 async def read_request(data):
     route, action, command_id = data.get("route"), data.get("action"), data.get("command_id")
-    if type(route) is not int or route not in ROUTES or action not in ("preview", "start") or type(command_id) is not int:
+    if type(route) is not int or route not in ROUTES or action not in ("preview", "start", "queue") or type(command_id) is not int:
         return 400, {"error": "Invalid request"}
     source = ROUTES[route]
     client = TelegramClient(StringSession(os.environ["TELEGRAM_SESSION"]), int(os.environ["TELEGRAM_API_ID"]),
@@ -76,6 +77,13 @@ async def read_request(data):
             if match[3]:
                 return 400, {"error": "Start takes no range"}
             return 200, {"ok": True}
+        if action == "queue":
+            if match[3]:
+                return 400, {"error": "Queue takes no range"}
+            # Refuse unattended copying into an already populated archive.
+            async for existing in client.iter_messages(group, reply_to=DESTINATIONS[route], limit=None, wait_time=1):
+                if isinstance(existing, types.Message) and topic_id(existing) == DESTINATIONS[route]:
+                    return 400, {"error": "Destination is not empty; inspect before archiving"}
         first, last = (int(match[3]), int(match[4])) if match[3] else (source + 1, command_id - 1)
         if not source < first <= last < command_id:
             return 400, {"error": "Invalid message range"}
