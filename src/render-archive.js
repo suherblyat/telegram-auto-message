@@ -39,6 +39,7 @@ export class ArchiveJobs {
       const old=await tx.get('job');
       if(action==='status')return statusText(old);
       if(old&&old.commandId===commandId)return statusText(old);
+      if(commandId<=(await tx.get('verifiedId')||0))return 'Архива: ова команда је већ обрађена.';
       if(old&&ACTIVE.has(old.status))return statusText(old);
       if(action==='start'){
         if(!old||old.route!==route||old.status!=='ready'||Date.now()-old.readyAt>900000||commandId<=old.commandId)return 'Архива: прво покрени /arhiva '+route+' и сачекај преглед.';
@@ -84,6 +85,7 @@ export class ArchiveJobs {
         if(j.tries>=3)return this.fail(j,'Render читање није успело. Провери конфигурацију, Telegram сесију и логове.');
         await this.save(j,30000);return;
       }
+      await this.state.storage.put('verifiedId',j.commandId);
       if(preview){
         const packets=data.packets;
         if(!Array.isArray(packets)||packets.length>5000||!packets.every(p=>Array.isArray(p)&&p.length>0&&p.length<=20))return this.fail(j,'Неисправан списак порука.');
