@@ -36,3 +36,11 @@ class_name = "ChatSummary"
 [[migrations]]
 tag = "chat-summaries-v1"
 new_sqlite_classes = ["ChatSummary"]
+
+[[durable_objects.bindings]]
+name = "ARCHIVE_JOBS"
+class_name = "ArchiveJobs"
+
+[[migrations]]
+tag = "archive-jobs-v1"
+new_sqlite_classes = ["ArchiveJobs"]
