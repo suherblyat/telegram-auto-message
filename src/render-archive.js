@@ -1,0 +1,116 @@
+import { forwardArchive } from './archive-bridge.js';
+
+const CHAT = -1003697946094;
+const ROUTES = {1:[1178,25393],2:[1089,25395],3:[1187,25398]};
+const ACTIVE = new Set(['preview','verify','running','sending']);
+const PAUSE = 65000;
+const reply = (message,text) => Response.json({method:'sendMessage',chat_id:CHAT,message_thread_id:message.message_thread_id,text});
+const statusText = j => !j ? 'Архива: нема активног посла.' :
+  'Архива: '+({preview:'читам историју',ready:'спремна за потврду',verify:'проверавам потврду',running:'прослеђујем',sending:'шаљем пакет',complete:'завршено',failed:'прекинуто'}[j.status]||j.status)+
+  ' ('+j.route+'). '+(j.total!=null?'Потврђено '+(j.sent||0)+'/'+j.total+'. ':'')+
+  (j.lastId?'Последњи потврђени ID: '+j.lastId+'. ':'')+(j.note||'');
+
+export async function handleRenderArchive(message,env) {
+  const match=message?.text?.trim().match(/^\/arhiva(?:@([^\s]+))?(?:\s+([\s\S]*))?$/i);
+  if (!match || (match[1] && match[1].toLowerCase()!==(env.BOT_USERNAME||'ced_podestnik_bot').toLowerCase())) return null;
+  if (Number(message.chat?.id)!==CHAT) return new Response('OK');
+  if (message.sender_chat || !env.OWNER_USER_ID || String(message.from?.id)!==String(env.OWNER_USER_ID).trim()) return new Response('OK');
+  if (!env.ARCHIVE_JOBS || !env.ARCHIVE_RENDER_URL || !env.ARCHIVE_SHARED_SECRET || env.ARCHIVE_SHARED_SECRET.length<32) {
+    return reply(message,'Архива: Render сервис још није конфигурисан.');
+  }
+  const args=(match[2]||'').trim().match(/^([123])(?:\s+(preview|start|status))?(?:\s+(\d+)\s+(\d+))?$/i);
+  if (!args || (args[3] && (args[2]||'preview').toLowerCase()!=='preview')) return reply(message,'Архива: /arhiva 1, затим /arhiva 1 start. Стање: /arhiva 1 status.');
+  const route=Number(args[1]), action=(args[2]||'preview').toLowerCase();
+  if (Number(message.message_thread_id)!==ROUTES[route][0]) return reply(message,'Архива: команду пошаљи у изворној теми '+ROUTES[route][0]+'.');
+  if (!Number.isSafeInteger(message.message_id)||message.message_id<=ROUTES[route][0]) return new Response('OK');
+  const stub=env.ARCHIVE_JOBS.get(env.ARCHIVE_JOBS.idFromName(String(CHAT)));
+  const result=await stub.fetch('https://archive.internal/command',{method:'POST',body:JSON.stringify({route,action,commandId:message.message_id})});
+  const data=await result.json();
+  return reply(message,data.text||'Архива: непозната грешка.');
+}
+
+export class ArchiveJobs {
+  constructor(state,env){this.state=state;this.env=env;}
+  async fetch(request){
+    if(request.method!=='POST')return new Response('Not allowed',{status:405});
+    const {route,action,commandId}=await request.json();
+    if(!ROUTES[route]||!['preview','start','status'].includes(action)||!Number.isSafeInteger(commandId))return Response.json({text:'Архива: неисправан захтев.'},{status:400});
+    const text=await this.state.storage.transaction(async tx=>{
+      const old=await tx.get('job');
+      if(action==='status')return statusText(old);
+      if(old&&old.commandId===commandId)return statusText(old);
+      if(commandId<=(await tx.get('verifiedId')||0))return 'Архива: ова команда је већ обрађена.';
+      if(old&&ACTIVE.has(old.status))return statusText(old);
+      if(action==='start'){
+        if(!old||old.route!==route||old.status!=='ready'||Date.now()-old.readyAt>900000||commandId<=old.commandId)return 'Архива: прво покрени /arhiva '+route+' и сачекај преглед.';
+        old.status='verify';old.commandId=commandId;old.tries=0;
+        await tx.put('job',old);await tx.setAlarm(Date.now()+1000);
+        return 'Архива: проверавам потврду.';
+      }
+      const job={route,commandId,status:'preview',tries:0,sent:0};
+      await tx.put('job',job);await tx.setAlarm(Date.now()+1000);
+      return 'Архива: читам историју теме. Први позив може бити спорији ако Render спава.';
+    });
+    return Response.json({text});
+  }
+  async notify(j){
+    try{
+      await fetch('https://api.telegram.org/bot'+this.env.BOT_TOKEN+'/sendMessage',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({chat_id:CHAT,message_thread_id:ROUTES[j.route][0],text:statusText(j),disable_notification:true})});
+    }catch{}
+  }
+  async save(j,delay){
+    await this.state.storage.transaction(async tx=>{
+      await tx.put('job',j);
+      if(delay!=null)await tx.setAlarm(Date.now()+delay);
+      else await tx.deleteAlarm();
+    });
+  }
+  async fail(j,note){j.status='failed';j.note=note;delete j.packets;await this.save(j,null);await this.notify(j);}
+  async alarm(){
+    const j=await this.state.storage.get('job');
+    if(!j)return;
+    if(j.status==='sending'){
+      return this.fail(j,'Исход последњег пакета је неизвестан. Провери одредиште пре наставка. Пакет: '+j.inflight[0]+'–'+j.inflight.at(-1)+'.');
+    }
+    if(j.status==='preview'||j.status==='verify'){
+      const preview=j.status==='preview';
+      let data;
+      try{
+        const base=new URL(this.env.ARCHIVE_RENDER_URL);
+        if(base.protocol!=='https:')throw Error('HTTPS required');
+        const res=await fetch(new URL('/archive',base),{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+this.env.ARCHIVE_SHARED_SECRET},body:JSON.stringify({route:j.route,action:preview?'preview':'start',command_id:j.commandId}),signal:AbortSignal.timeout(150000)});
+        if(res.status>=500||res.status===409||res.status===429)throw Error('Reader unavailable');
+        data=await res.json();
+        if(!res.ok||data.ok!==true)return this.fail(j,'Render није потврдио захтев. Провери команду и приступ Telegram теми.');
+      }catch{
+        j.tries++;
+        if(j.tries>=3)return this.fail(j,'Render читање није успело. Провери конфигурацију, Telegram сесију и логове.');
+        await this.save(j,30000);return;
+      }
+      await this.state.storage.put('verifiedId',j.commandId);
+      if(preview){
+        const packets=data.packets;
+        if(!Array.isArray(packets)||packets.length>5000||!packets.every(p=>Array.isArray(p)&&p.length>0&&p.length<=20))return this.fail(j,'Неисправан списак порука.');
+        const ids=packets.flat();
+        if(!ids.length)return this.fail(j,'Нема доступних порука у распону.');
+        if(ids.length>5000||!ids.every((id,i)=>Number.isSafeInteger(id)&&id>ROUTES[j.route][0]&&id<j.commandId&&(i===0||id>ids[i-1])))return this.fail(j,'Неисправни ID-јеви.');
+        j.packets=packets;j.total=ids.length;j.index=0;j.status='ready';j.readyAt=Date.now();
+        j.note='Распон '+ids[0]+'–'+ids.at(-1)+'. Одредиште '+ROUTES[j.route][1]+'. Заштићених прескочено: '+(Number(data.skipped)||0)+'. Потврди у наредних 15 минута: /arhiva '+j.route+' start. Ако си већ архивирао део распона, не потврђуј дупликате.';
+        await this.save(j,null);await this.notify(j);return;
+      }
+      j.status='running';j.note='';await this.save(j,1000);return;
+    }
+    if(j.status!=='running')return;
+    const packet=j.packets?.[j.index];
+    if(!packet)return this.fail(j,'Недостаје пакет.');
+    j.status='sending';j.inflight=packet;await this.save(j,120000);
+    try{
+      const res=await forwardArchive({route:j.route,chat_id:CHAT,source_thread:ROUTES[j.route][0],actor_id:String(this.env.OWNER_USER_ID).trim(),message_ids:packet},this.env);
+      const data=await res.json();
+      if(!res.ok||data.ok!==true||data.sent!==packet.length)return this.fail(j,'Пакет '+packet[0]+'–'+packet.at(-1)+': потврђено '+(data.sent??'?')+'/'+packet.length+'. Telegram код '+(data.error_code??'?')+'. Пауза '+(data.retry_after??'?')+' s. Провери одредиште пре наставка.');
+    }catch{return this.fail(j,'Исход пакета '+packet[0]+'–'+packet.at(-1)+' је неизвестан; нема аутоматског понављања.');}
+    j.sent+=packet.length;j.lastId=packet.at(-1);j.index++;delete j.inflight;
+    if(j.index===j.packets.length){j.status='complete';delete j.packets;await this.save(j,null);await this.notify(j);}
+    else{j.status='running';await this.save(j,PAUSE);}
+  }
+}

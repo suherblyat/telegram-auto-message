@@ -16,7 +16,6 @@ from pytgcalls.types import GroupCallConfig
 from pytgcalls.exceptions import NotInCallError, NoActiveGroupCall
 from call_service.empty_policy import EmptyPolicy
 from call_service.summarize import install_summary
-from call_service.archive import install_archive
 
 ACCOUNT_ID = 8630511026
 GROUP_REFS = (-1001861714695, "@resursiced")
@@ -66,7 +65,6 @@ async def main():
             LOG.info('Group ready: %s (%s)', ref, chat_id)
 
         install_summary(client, groups)
-        install_archive(client)
         calls = PyTgCalls(client)
         await calls.start()
 
