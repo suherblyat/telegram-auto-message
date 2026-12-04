@@ -1,3 +1,4 @@
+import { forwardArchive } from './archive-bridge.js';
 import { SUMMARY_EVIDENCE_PROMPT } from './summarize.js';
 
 const decode = value => Uint8Array.from(atob(value), c => c.charCodeAt(0));
@@ -15,7 +16,8 @@ export async function handleSummaryBridge(request, env) {
   } catch { return new Response('Unauthorized', {status:401}); }
   let input;
   try { input = JSON.parse(body); } catch { return new Response('Bad JSON', {status:400}); }
-  if (!['chunk','merge','final'].includes(input.mode) || typeof input.text !== 'string' || input.text.length > 18000) return new Response('Bad input', {status:400});
+  if (input?.mode === 'archive') return forwardArchive(input, env);
+  if (!input || !['chunk','merge','final'].includes(input.mode) || typeof input.text !== 'string' || input.text.length > 18000) return new Response('Bad input', {status:400});
   const instruction = input.mode === 'chunk'
     ? '\nОво је један део дужег разговора. Направи радне белешке по СВИМ битним темама овог дела, укључујући кратке разговоре који садрже важну информацију. За сваку тему сачувај суштину, конкретне информације, предлоге, питања и доступне одговоре, договоре, различите ставове, негације и каснија појашњења. Сачувај имена и ID порука за спорне тврдње. Не бирај само главни спор и не спајај неповезане теме у једну ставку. У оквиру до 600 речи скрати понављања и формулације пре него што изоставиш тему. Не доноси закључак о целом разговору.'
     : input.mode === 'merge'
