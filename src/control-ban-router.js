@@ -1,3 +1,5 @@
+import { handleRenderArchive } from './render-archive.js';
+export { ArchiveJobs } from './render-archive.js';
 import { handleSummaryBridge } from "./summary-bridge.js";
 import { handleSummary } from "./summarize.js";
 export { ChatSummary } from "./summarize.js";
@@ -18,6 +20,8 @@ export default {
     if (summaryResponse) return summaryResponse;
     const message = update.message;
     if (!message?.text || message.from?.is_bot) return ok();
+    const archiveResponse = await handleRenderArchive(message, env);
+    if (archiveResponse) return archiveResponse;
     const timerResponse = await handleTimer(message, env);
     if (timerResponse) return timerResponse;
     const match = message.text.trim().match(/^\/([^\s@]+)(?:@([^\s]+))?(?:\s+([\s\S]*))?$/u);
