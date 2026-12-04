@@ -3,7 +3,8 @@ import { forwardArchive } from './archive-bridge.js';
 const CHAT = -1003697946094;
 const ROUTES = {1:[1178,25393],2:[1089,25395],3:[1187,25398]};
 const ACTIVE = new Set(['preview','verify','running','sending']);
-const PAUSE = 65000;
+// Telegram's published group limit is 20 messages/minute.
+const PAUSE = 60000;
 const reply = (message,text) => Response.json({method:'sendMessage',chat_id:CHAT,message_thread_id:message.message_thread_id,text});
 const statusText = j => !j ? 'Архива: нема активног посла.' :
   'Архива: '+({preview:'читам историју',ready:'спремна за потврду',verify:'проверавам потврду',running:'прослеђујем',sending:'шаљем пакет',complete:'завршено',failed:'прекинуто'}[j.status]||j.status)+
@@ -107,9 +108,14 @@ export class ArchiveJobs {
     try{
       const res=await forwardArchive({route:j.route,chat_id:CHAT,source_thread:ROUTES[j.route][0],actor_id:String(this.env.OWNER_USER_ID).trim(),message_ids:packet},this.env);
       const data=await res.json();
+      if(data.ok===false&&data.error_code===429&&data.sent===0&&Number.isSafeInteger(data.retry_after)&&data.retry_after>0&&(j.floodRetries||0)<3){
+        j.floodRetries=(j.floodRetries||0)+1;j.status='running';delete j.inflight;
+        j.note='Telegram је затражио паузу од '+data.retry_after+' секунди.';
+        await this.save(j,Math.max(PAUSE,(data.retry_after+2)*1000));return;
+      }
       if(!res.ok||data.ok!==true||data.sent!==packet.length)return this.fail(j,'Пакет '+packet[0]+'–'+packet.at(-1)+': потврђено '+(data.sent??'?')+'/'+packet.length+'. Telegram код '+(data.error_code??'?')+'. Пауза '+(data.retry_after??'?')+' s. Провери одредиште пре наставка.');
     }catch{return this.fail(j,'Исход пакета '+packet[0]+'–'+packet.at(-1)+' је неизвестан; нема аутоматског понављања.');}
-    j.sent+=packet.length;j.lastId=packet.at(-1);j.index++;delete j.inflight;
+    j.sent+=packet.length;j.lastId=packet.at(-1);j.index++;delete j.inflight;j.floodRetries=0;j.note='';
     if(j.index===j.packets.length){j.status='complete';delete j.packets;await this.save(j,null);await this.notify(j);}
     else{j.status='running';await this.save(j,PAUSE);}
   }
