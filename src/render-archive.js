@@ -59,9 +59,11 @@ export class ArchiveJobs {
     }catch{}
   }
   async save(j,delay){
-    await this.state.storage.put('job',j);
-    if(delay!=null)await this.state.storage.setAlarm(Date.now()+delay);
-    else await this.state.storage.deleteAlarm();
+    await this.state.storage.transaction(async tx=>{
+      await tx.put('job',j);
+      if(delay!=null)await tx.setAlarm(Date.now()+delay);
+      else await tx.deleteAlarm();
+    });
   }
   async fail(j,note){j.status='failed';j.note=note;delete j.packets;await this.save(j,null);await this.notify(j);}
   async alarm(){
