@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { ArchiveJobs,handleRenderArchive } from '../src/render-archive.js';
 
-let stored,alarmAt;
+let stored,alarmAt,verifiedId;
 const storage={
-  async get(){return structuredClone(stored);},
-  async put(_,v){stored=structuredClone(v);},
+  async get(key){return structuredClone(key==='job'?stored:verifiedId);},
+  async put(key,v){if(key==='job')stored=structuredClone(v);else verifiedId=v;},
   async setAlarm(v){alarmAt=v;},
   async deleteAlarm(){alarmAt=undefined;},
   async transaction(fn){return fn(this);}
@@ -53,5 +53,7 @@ try{
   assert.equal(forwarded,3);
   assert.equal(stored.status,'complete');
   assert.equal(alarmAt,undefined);
+  await handleRenderArchive(msg,env);
+  assert.equal(stored.status,'complete');
 }finally{globalThis.fetch=original;}
 console.log('Render archive queue tests passed');
